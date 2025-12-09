@@ -1,0 +1,14 @@
+{
+  "application": {
+    "name": "SAM矿石分割系统",
+    "version": "1.0.0"
+  },
+  "model": {
+    "type": "vit_h",
+    "device": "auto"
+  },
+  "ui": {
+    "theme": "light",
+    "language": "zh_CN"
+  }
+}
