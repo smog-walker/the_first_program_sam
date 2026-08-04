@@ -11,7 +11,7 @@ logger = logging.getLogger(__name__)
 class SAMProcessor:
     """SAM模型处理器"""
     
-    def __init__(self, model_path: str = None, model_type: str = None, device: str = None):
+    def __init__(self, model_path: str = None, model_type: str = None, device: str = None, min_mask_area: int = 100, morph_kernel: int = 3):
         """
         初始化SAM处理器
         
@@ -45,6 +45,8 @@ class SAMProcessor:
         self.model_path = model_path
         self.model = None
         self.predictor = None
+        self.min_mask_area = min_mask_area
+        self.morph_kernel = morph_kernel
         
         logger.info(f"初始化SAM处理器，模型类型: {self.model_type}, 设备: {self.device}")
     
@@ -97,8 +99,12 @@ class SAMProcessor:
         start_time = time.time()
         
         try:
-            # 设置图像
-            self.predictor.set_image(image)
+            # 设置图像（转换为RGB）
+            if image is not None and len(image.shape) == 3 and image.shape[2] == 3:
+                rgb_image = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
+            else:
+                rgb_image = image
+            self.predictor.set_image(rgb_image)
             
             # 准备输入
             input_points = None
@@ -110,7 +116,7 @@ class SAMProcessor:
                 input_labels = np.array(labels) if labels is not None else np.ones(len(points))
             
             if boxes is not None and len(boxes) > 0:
-                input_boxes = np.array(boxes)
+                input_boxes = np.array(boxes[0])
             
             # 执行预测
             masks, scores, logits = self.predictor.predict(
@@ -160,26 +166,26 @@ class SAMProcessor:
         }
         
         for i, (mask, score) in enumerate(zip(masks, scores)):
-            # 转换为二值掩膜
             binary_mask = (mask > 0).astype(np.uint8) * 255
+            k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (self.morph_kernel, self.morph_kernel))
+            binary_mask = cv2.morphologyEx(binary_mask, cv2.MORPH_OPEN, k)
+            binary_mask = cv2.morphologyEx(binary_mask, cv2.MORPH_CLOSE, k)
             
-            # 计算轮廓
             contours, _ = cv2.findContours(
                 binary_mask, 
                 cv2.RETR_EXTERNAL, 
                 cv2.CHAIN_APPROX_SIMPLE
             )
             
-            # 计算边界框
             if len(contours) > 0:
-                contour = contours[0]
+                contour = max(contours, key=cv2.contourArea)
                 x, y, w, h = cv2.boundingRect(contour)
                 bbox = [x, y, x + w, y + h]
                 
-                # 计算面积
                 area = cv2.contourArea(contour)
+                if area < self.min_mask_area:
+                    continue
                 
-                # 添加到结果
                 mask_result = {
                     "id": i + 1,
                     "mask": binary_mask,

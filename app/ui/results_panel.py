@@ -350,3 +350,78 @@ class ResultsPanel(QWidget):
         self.results_table.setRowCount(0)
         self.stats_text.setPlainText("暂无统计信息")
         self.summary_label.setText("总计: 0个区域")
+    
+    def update_yolo_results(self, results: dict):
+        """更新YOLO分析结果"""
+        try:
+            # 清空现有结果
+            self.clear_results()
+            
+            # 提取分割结果
+            segmentation_results = results.get('segmentation_results', [])
+            detection_results = results.get('detection_results', {})
+            statistics = results.get('statistics', {})
+            
+            # 转换结果为面板格式
+            self.current_results = []
+            
+            for i, seg_result in enumerate(segmentation_results):
+                detection_info = seg_result.get('detection_info', {})
+                mask_info = seg_result.get('masks', [{}])[0] if seg_result.get('masks') else {}
+                
+                # 创建结果条目
+                result_entry = {
+                    'id': i,
+                    'mineral_type': detection_info.get('mineral_type', '未知'),
+                    'confidence': detection_info.get('confidence', 0.0),
+                    'area': mask_info.get('area', 0),
+                    'box': detection_info.get('box', [0, 0, 0, 0]),
+                    'contour': mask_info.get('contour', [])
+                }
+                
+                self.current_results.append(result_entry)
+            
+            # 更新界面
+            self._update_results_table()
+            self._update_statistics_yolo(statistics)
+            self._update_summary()
+            
+            logger.info(f"YOLO结果更新完成: {len(self.current_results)}个目标")
+            
+        except Exception as e:
+            logger.error(f"更新YOLO结果失败: {e}")
+            self.stats_text.setPlainText(f"结果更新失败: {e}")
+    
+    def _update_statistics_yolo(self, statistics: dict):
+        """更新YOLO分析的统计信息"""
+        total_detections = statistics.get('total_detections', 0)
+        successful_segmentations = statistics.get('successful_segmentations', 0)
+        success_rate = statistics.get('success_rate', 0)
+        total_area = statistics.get('total_area', 0)
+        average_area = statistics.get('average_area', 0)
+        mineral_distribution = statistics.get('mineral_distribution', {})
+        
+        # 生成详细的统计文本
+        stats_text = f"""
+YOLO分析统计报告:
+
+检测概况:
+├─ 检测目标总数: {total_detections}个
+├─ 成功分割数量: {successful_segmentations}个
+├─ 分割成功率: {success_rate:.1%}
+├─ 总面积: {total_area:.1f}像素
+└─ 平均面积: {average_area:.1f}像素
+
+矿物分布:
+"""
+        
+        # 添加矿物分布信息
+        for mineral, count in mineral_distribution.items():
+            stats_text += f"├─ {mineral}: {count}个\n"
+        
+        if mineral_distribution:
+            stats_text += "└─ 矿物种类: {}种".format(len(mineral_distribution))
+        else:
+            stats_text += "└─ 暂无矿物分布数据"
+        
+        self.stats_text.setPlainText(stats_text.strip())

@@ -63,6 +63,13 @@ Thumbs.db
 
 # Project specific
 app/app.log
+*.log
 data/project.db
 app/data/models/*.pth
+app/data/models/*.pt
 *.pth
+*.pt
+*.c
+*.cpp
+*.pyd
+data/results/*.json

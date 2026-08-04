@@ -143,7 +143,16 @@ class ImageCanvas(QWidget):
     
     def _draw_masks(self, painter: QPainter, x: int, y: int, scale: float):
         """绘制掩膜"""
+        if self.original_image is None or self.display_image is None:
+            return
+
         colors = self._get_mask_colors()
+        
+        # 计算原始图片到显示图片的缩放比例
+        orig_h, orig_w = self.original_image.shape[:2]
+        disp_h, disp_w = self.display_image.shape[:2]
+        ratio_x = disp_w / orig_w
+        ratio_y = disp_h / orig_h
         
         for i, mask_data in enumerate(self.masks):
             color = colors[i % len(colors)]
@@ -158,8 +167,13 @@ class ImageCanvas(QWidget):
             if contour:
                 scaled_contour = []
                 for point in contour:
-                    px = x + point[0] * scale
-                    py = y + point[1] * scale
+                    # 1. 映射回 display_image 坐标
+                    disp_px = point[0] * ratio_x
+                    disp_py = point[1] * ratio_y
+                    
+                    # 2. 映射回屏幕坐标
+                    px = x + disp_px * scale
+                    py = y + disp_py * scale
                     scaled_contour.append(QPoint(int(px), int(py)))
                 
                 if len(scaled_contour) > 2:
@@ -167,9 +181,23 @@ class ImageCanvas(QWidget):
     
     def _draw_points(self, painter: QPainter, x: int, y: int, scale: float):
         """绘制提示点"""
+        if self.original_image is None or self.display_image is None:
+            return
+
+        # 计算原始图片到显示图片的缩放比例
+        orig_h, orig_w = self.original_image.shape[:2]
+        disp_h, disp_w = self.display_image.shape[:2]
+        ratio_x = disp_w / orig_w
+        ratio_y = disp_h / orig_h
+
         for px, py, label in self.points:
-            screen_x = x + px * scale
-            screen_y = y + py * scale
+            # 1. 将原始图片坐标映射到 display_image 坐标
+            disp_px = px * ratio_x
+            disp_py = py * ratio_y
+            
+            # 2. 将 display_image 坐标映射到屏幕坐标
+            screen_x = x + disp_px * scale
+            screen_y = y + disp_py * scale
             
             # 设置颜色（前景绿色，背景红色）
             if label == 1:  # 前景
@@ -186,11 +214,27 @@ class ImageCanvas(QWidget):
     
     def _draw_boxes(self, painter: QPainter, x: int, y: int, scale: float):
         """绘制提示框"""
+        if self.original_image is None or self.display_image is None:
+            return
+
+        # 计算原始图片到显示图片的缩放比例
+        orig_h, orig_w = self.original_image.shape[:2]
+        disp_h, disp_w = self.display_image.shape[:2]
+        ratio_x = disp_w / orig_w
+        ratio_y = disp_h / orig_h
+
         for x1, y1, x2, y2 in self.boxes:
-            screen_x1 = x + x1 * scale
-            screen_y1 = y + y1 * scale
-            screen_x2 = x + x2 * scale
-            screen_y2 = y + y2 * scale
+            # 1. 映射回 display_image 坐标
+            disp_x1 = x1 * ratio_x
+            disp_y1 = y1 * ratio_y
+            disp_x2 = x2 * ratio_x
+            disp_y2 = y2 * ratio_y
+            
+            # 2. 映射回屏幕坐标
+            screen_x1 = x + disp_x1 * scale
+            screen_y1 = y + disp_y1 * scale
+            screen_x2 = x + disp_x2 * scale
+            screen_y2 = y + disp_y2 * scale
             
             painter.setPen(QPen(QColor(255, 255, 0), 2))
             painter.setBrush(Qt.NoBrush)
@@ -255,22 +299,37 @@ class ImageCanvas(QWidget):
     
     def _add_point(self, screen_pos: QPoint):
         """添加提示点"""
-        if self.display_image is None:
+        if self.display_image is None or self.original_image is None:
             return
         
-        # 转换屏幕坐标到图片坐标
+        # 1. 计算 display_image 在画布上的显示区域
         img_h, img_w = self.display_image.shape[:2]
         scale = min(self.width() / img_w, self.height() / img_h) * self.zoom_factor
-        x = (self.width() - img_w * scale) // 2 + self.pan_offset.x()
-        y = (self.height() - img_h * scale) // 2 + self.pan_offset.y()
+        draw_w, draw_h = int(img_w * scale), int(img_h * scale)
         
-        img_x = int((screen_pos.x() - x) / scale)
-        img_y = int((screen_pos.y() - y) / scale)
+        # 计算显示区域的左上角坐标（包含平移）
+        x = (self.width() - draw_w) // 2 + self.pan_offset.x()
+        y = (self.height() - draw_h) // 2 + self.pan_offset.y()
         
-        # 检查坐标是否在图片范围内
-        if 0 <= img_x < img_w and 0 <= img_y < img_h:
+        # 2. 将屏幕坐标转换为 display_image 上的坐标
+        if draw_w > 0 and draw_h > 0:
+            disp_x = (screen_pos.x() - x) / draw_w * img_w
+            disp_y = (screen_pos.y() - y) / draw_h * img_h
+        else:
+            return
+        
+        # 3. 如果 original_image 和 display_image 尺寸不同，需要映射回 original_image
+        orig_h, orig_w = self.original_image.shape[:2]
+        ratio_x = orig_w / img_w
+        ratio_y = orig_h / img_h
+        
+        final_x = int(disp_x * ratio_x)
+        final_y = int(disp_y * ratio_y)
+        
+        # 检查坐标是否在原始图片范围内
+        if 0 <= final_x < orig_w and 0 <= final_y < orig_h:
             label = 1 if self.point_type == "foreground" else 0
-            self.points.append((img_x, img_y, label))
+            self.points.append((final_x, final_y, label))
             self.update()
             
             # 发射信号
@@ -278,23 +337,40 @@ class ImageCanvas(QWidget):
     
     def _add_box(self, start_pos: QPoint, end_pos: QPoint):
         """添加提示框"""
-        if self.display_image is None:
+        if self.display_image is None or self.original_image is None:
             return
         
-        # 转换屏幕坐标到图片坐标
+        # 1. 计算 display_image 在画布上的显示区域
         img_h, img_w = self.display_image.shape[:2]
         scale = min(self.width() / img_w, self.height() / img_h) * self.zoom_factor
-        x = (self.width() - img_w * scale) // 2 + self.pan_offset.x()
-        y = (self.height() - img_h * scale) // 2 + self.pan_offset.y()
+        draw_w, draw_h = int(img_w * scale), int(img_h * scale)
         
-        x1 = int((start_pos.x() - x) / scale)
-        y1 = int((start_pos.y() - y) / scale)
-        x2 = int((end_pos.x() - x) / scale)
-        y2 = int((end_pos.y() - y) / scale)
+        # 计算显示区域的左上角坐标（包含平移）
+        x = (self.width() - draw_w) // 2 + self.pan_offset.x()
+        y = (self.height() - draw_h) // 2 + self.pan_offset.y()
+        
+        if draw_w <= 0 or draw_h <= 0:
+            return
+
+        # 2. 将屏幕坐标转换为 display_image 上的坐标
+        disp_x1 = (start_pos.x() - x) / draw_w * img_w
+        disp_y1 = (start_pos.y() - y) / draw_h * img_h
+        disp_x2 = (end_pos.x() - x) / draw_w * img_w
+        disp_y2 = (end_pos.y() - y) / draw_h * img_h
+        
+        # 3. 映射回 original_image 坐标
+        orig_h, orig_w = self.original_image.shape[:2]
+        ratio_x = orig_w / img_w
+        ratio_y = orig_h / img_h
+        
+        final_x1 = int(disp_x1 * ratio_x)
+        final_y1 = int(disp_y1 * ratio_y)
+        final_x2 = int(disp_x2 * ratio_x)
+        final_y2 = int(disp_y2 * ratio_y)
         
         # 确保坐标有效
-        x1, x2 = max(0, min(x1, x2)), min(img_w, max(x1, x2))
-        y1, y2 = max(0, min(y1, y2)), min(img_h, max(y1, y2))
+        x1, x2 = max(0, min(final_x1, final_x2)), min(orig_w, max(final_x1, final_x2))
+        y1, y2 = max(0, min(final_y1, final_y2)), min(orig_h, max(final_y1, final_y2))
         
         if x2 > x1 and y2 > y1:  # 确保框有效
             self.boxes.append((x1, y1, x2, y2))

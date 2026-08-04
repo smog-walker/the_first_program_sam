@@ -1,0 +1,13 @@
+{
+	"folders": [
+		{
+			"path": ".."
+		},
+		{
+			"path": "../../数据转换脚本"
+		}
+	],
+	"settings": {
+		"git.ignoreLimitWarning": true
+	}
+}

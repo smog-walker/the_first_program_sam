@@ -1,6 +1,6 @@
 from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QLabel, QScrollArea
-from PySide6.QtCore import Qt, Signal, QPoint, QRect, QTimer
-from PySide6.QtGui import QPixmap, QImage, QPainter, QPen, QBrush, QColor, QWheelEvent, QMouseEvent
+from PySide6.QtCore import Qt, Signal, QPoint, QRect, QTimer, QEvent
+from PySide6.QtGui import QPixmap, QImage, QPainter, QPen, QBrush, QColor, QWheelEvent, QMouseEvent, QPolygon
 import numpy as np
 import cv2
 from pathlib import Path
@@ -65,6 +65,9 @@ class ImageViewer(QWidget):
         self.image_label.setAlignment(Qt.AlignCenter)
         self.image_label.setMinimumSize(100, 100)
         self.image_label.setStyleSheet("background-color: #2b2b2b; border: 1px solid #555;")
+        
+        # 安装事件过滤器
+        self.image_label.installEventFilter(self)
         
         self.scroll_area.setWidget(self.image_label)
         layout.addWidget(self.scroll_area)
@@ -137,20 +140,14 @@ class ImageViewer(QWidget):
         # 创建QPixmap用于绘制
         pixmap = QPixmap.fromImage(q_image)
         
-        # 创建绘图器
         painter = QPainter(pixmap)
-        painter.setRenderHint(QPainter.Antialiasing)
-        
-        # 绘制提示点
-        self._draw_prompt_points(painter, width, height)
-        
-        # 绘制提示框
-        self._draw_prompt_boxes(painter, width, height)
-        
-        # 绘制掩膜
-        self._draw_masks(painter, width, height)
-        
-        painter.end()
+        try:
+            painter.setRenderHint(QPainter.Antialiasing)
+            self._draw_prompt_points(painter, width, height)
+            self._draw_prompt_boxes(painter, width, height)
+            self._draw_masks(painter, width, height)
+        finally:
+            painter.end()
         
         # 更新显示
         self.image_label.setPixmap(pixmap)
@@ -198,44 +195,37 @@ class ImageViewer(QWidget):
         if not self.current_masks:
             return
         
-        for mask_data in self.current_masks:
-            mask = mask_data.get('mask')
-            contour = mask_data.get('contour')
-            bbox = mask_data.get('bbox')
-            confidence = mask_data.get('confidence', 0)
-            
-            if mask is not None:
-                # 绘制掩膜区域（半透明）
-                mask_color = self.colors["mask"]
-                painter.setPen(Qt.NoPen)
-                painter.setBrush(QBrush(mask_color))
-                
-                # 这里简化处理，实际应该绘制掩膜轮廓
+        for seg_entry in self.current_masks:
+            masks_list = seg_entry.get('masks', [])
+            if masks_list and isinstance(masks_list, list):
+                for m in masks_list:
+                    bbox = m.get('bbox')
+                    confidence = m.get('confidence', 0)
+                    if bbox:
+                        x1, y1, x2, y2 = bbox
+                        scaled_x1 = int(x1 * self.scale_factor)
+                        scaled_y1 = int(y1 * self.scale_factor)
+                        scaled_x2 = int(x2 * self.scale_factor)
+                        scaled_y2 = int(y2 * self.scale_factor)
+                        painter.setPen(Qt.NoPen)
+                        painter.setBrush(QBrush(self.colors["mask"]))
+                        painter.drawRect(scaled_x1, scaled_y1, scaled_x2 - scaled_x1, scaled_y2 - scaled_y1)
+                        painter.setPen(QPen(Qt.white, 1))
+                        painter.drawText(scaled_x1, scaled_y1 - 5, f"{confidence:.2f}")
+            else:
+                bbox = seg_entry.get('bbox')
+                confidence = seg_entry.get('confidence', 0)
                 if bbox:
                     x1, y1, x2, y2 = bbox
                     scaled_x1 = int(x1 * self.scale_factor)
                     scaled_y1 = int(y1 * self.scale_factor)
                     scaled_x2 = int(x2 * self.scale_factor)
                     scaled_y2 = int(y2 * self.scale_factor)
-                    
+                    painter.setPen(Qt.NoPen)
+                    painter.setBrush(QBrush(self.colors["mask"]))
                     painter.drawRect(scaled_x1, scaled_y1, scaled_x2 - scaled_x1, scaled_y2 - scaled_y1)
-            
-            # 绘制边界框
-            if bbox:
-                x1, y1, x2, y2 = bbox
-                scaled_x1 = int(x1 * self.scale_factor)
-                scaled_y1 = int(y1 * self.scale_factor)
-                scaled_x2 = int(x2 * self.scale_factor)
-                scaled_y2 = int(y2 * self.scale_factor)
-                
-                painter.setPen(QPen(self.colors["bbox"], 2))
-                painter.setBrush(Qt.NoBrush)
-                painter.drawRect(scaled_x1, scaled_y1, scaled_x2 - scaled_x1, scaled_y2 - scaled_y1)
-                
-                # 添加置信度标签
-                label_text = f"{confidence:.2f}"
-                painter.setPen(QPen(Qt.white, 1))
-                painter.drawText(scaled_x1, scaled_y1 - 5, label_text)
+                    painter.setPen(QPen(Qt.white, 1))
+                    painter.drawText(scaled_x1, scaled_y1 - 5, f"{confidence:.2f}")
     
     def show_masks(self, masks_data: dict):
         """显示分割结果"""
@@ -311,61 +301,126 @@ class ImageViewer(QWidget):
             self.update_display()
             self.status_label.setText(f"缩放: {self.scale_factor:.1f}x")
     
-    def mousePressEvent(self, event: QMouseEvent):
-        """鼠标按下事件"""
+    def eventFilter(self, obj, event):
+        """事件过滤器"""
+        if obj == self.image_label:
+            if event.type() == QEvent.MouseButtonPress:
+                self.handle_mouse_press(event)
+                return True
+            elif event.type() == QEvent.MouseMove:
+                self.handle_mouse_move(event)
+                return True
+            elif event.type() == QEvent.MouseButtonRelease:
+                self.handle_mouse_release(event)
+                return True
+            elif event.type() == QEvent.Wheel:
+                # 转发滚轮事件
+                self.wheelEvent(event)
+                return True
+                
+        return super().eventFilter(obj, event)
+
+    def _get_image_coords(self, pos: QPoint):
+        """将控件坐标转换为原始图像坐标"""
+        if self.original_image is None or self.image_label.pixmap() is None:
+            return None
+            
+        pixmap = self.image_label.pixmap()
+        pw, ph = pixmap.width(), pixmap.height()
+        lw, lh = self.image_label.width(), self.image_label.height()
+        
+        # 计算图片在Label中的偏移量（因为居中对齐）
+        offset_x = (lw - pw) // 2 if lw > pw else 0
+        offset_y = (lh - ph) // 2 if lh > ph else 0
+        
+        # 相对于图片的坐标
+        rel_x = pos.x() - offset_x
+        rel_y = pos.y() - offset_y
+        
+        # 检查是否在图片范围内
+        if 0 <= rel_x < pw and 0 <= rel_y < ph:
+            orig_x = int(rel_x / self.scale_factor)
+            orig_y = int(rel_y / self.scale_factor)
+            
+            # 确保不超出原始图片边界
+            orig_h, orig_w = self.original_image.shape[:2]
+            orig_x = max(0, min(orig_x, orig_w - 1))
+            orig_y = max(0, min(orig_y, orig_h - 1))
+            
+            return orig_x, orig_y
+        
+        return None
+
+    def handle_mouse_press(self, event: QMouseEvent):
+        """处理鼠标按下事件"""
         if self.original_image is None:
             return
         
+        coords = self._get_image_coords(event.pos())
+        
         if event.button() == Qt.LeftButton:
             if self.interaction_mode == "point":
-                # 添加提示点
-                label = 1 if self.point_type == "foreground" else 0
-                self.add_point(event.pos().x(), event.pos().y(), label)
+                if coords:
+                    label = 1 if self.point_type == "foreground" else 0
+                    self.add_point(coords[0], coords[1], label)
             
             elif self.interaction_mode == "box":
-                # 开始绘制框
-                self.dragging_box = True
-                self.box_start = event.pos()
+                if coords:
+                    self.dragging_box = True
+                    self.box_start_coords = coords
             
             else:
-                # 开始拖动
+                # 拖动模式 - 转发给 ScrollArea 处理或自定义处理
+                # 这里简单处理为记录位置
                 self.is_dragging = True
-                self.last_mouse_pos = event.pos()
+                self.last_mouse_pos = event.globalPos()
         
         elif event.button() == Qt.RightButton:
-            # 右键清除最近的点
             if self.prompt_points:
                 self.prompt_points.pop()
                 self.update_display()
     
-    def mouseMoveEvent(self, event: QMouseEvent):
-        """鼠标移动事件"""
-        if self.is_dragging and self.original_image is not None:
-            # 计算移动距离
-            delta = event.pos() - self.last_mouse_pos
-            self.offset_x += delta.x()
-            self.offset_y += delta.y()
-            self.last_mouse_pos = event.pos()
+    def handle_mouse_move(self, event: QMouseEvent):
+        """处理鼠标移动事件"""
+        if self.is_dragging and self.interaction_mode not in ["point", "box"]:
+            # 处理拖动滚动
+            delta = event.globalPos() - self.last_mouse_pos
+            self.last_mouse_pos = event.globalPos()
             
-            # 更新滚动条位置（简化处理）
-            # 实际应该更新滚动区域的位置
-    
-    def mouseReleaseEvent(self, event: QMouseEvent):
-        """鼠标释放事件"""
+            h_bar = self.scroll_area.horizontalScrollBar()
+            v_bar = self.scroll_area.verticalScrollBar()
+            
+            h_bar.setValue(h_bar.value() - delta.x())
+            v_bar.setValue(v_bar.value() - delta.y())
+            
+    def handle_mouse_release(self, event: QMouseEvent):
+        """处理鼠标释放事件"""
         if event.button() == Qt.LeftButton:
             self.is_dragging = False
             
             if hasattr(self, 'dragging_box') and self.dragging_box:
-                # 完成框绘制
                 self.dragging_box = False
-                x1, y1 = self.box_start.x(), self.box_start.y()
-                x2, y2 = event.pos().x(), event.pos().y()
+                coords = self._get_image_coords(event.pos())
                 
-                # 确保坐标正确
-                x1, x2 = min(x1, x2), max(x1, x2)
-                y1, y2 = min(y1, y2), max(y1, y2)
-                
-                self.add_box(x1, y1, x2, y2)
+                if coords and hasattr(self, 'box_start_coords'):
+                    x1, y1 = self.box_start_coords
+                    x2, y2 = coords
+                    
+                    # 确保坐标正确
+                    x1, x2 = min(x1, x2), max(x1, x2)
+                    y1, y2 = min(y1, y2), max(y1, y2)
+                    
+                    self.add_box(x1, y1, x2, y2)
+    
+    def mousePressEvent(self, event: QMouseEvent):
+        """保留原有方法以兼容旧代码，但实际逻辑已移至 handle_mouse_press"""
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event: QMouseEvent):
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event: QMouseEvent):
+        super().mouseReleaseEvent(event)
     
     def zoom_in(self):
         """放大"""
@@ -408,3 +463,49 @@ class ImageViewer(QWidget):
             bgr_image = cv2.cvtColor(self.display_image, cv2.COLOR_RGB2BGR)
             cv2.imwrite(save_path, bgr_image)
             logger.info(f"结果图片已保存: {save_path}")
+    
+    def update_image_with_results(self, visualized_image: np.ndarray, results: dict):
+        """使用YOLO+SAM分析结果更新图像显示"""
+        try:
+            # 转换为RGB格式
+            if len(visualized_image.shape) == 3 and visualized_image.shape[2] == 3:
+                if visualized_image.dtype == np.uint8:
+                    # 假设是BGR格式，转换为RGB
+                    rgb_image = cv2.cvtColor(visualized_image, cv2.COLOR_BGR2RGB)
+                else:
+                    # 已经是RGB格式
+                    rgb_image = visualized_image
+            else:
+                logger.error("可视化图像格式不支持")
+                return
+            
+            # 更新原始图像
+            self.original_image = rgb_image
+            
+            # 重置显示参数
+            self.scale_factor = 1.0
+            self.offset_x = 0
+            self.offset_y = 0
+            self.prompt_points.clear()
+            self.prompt_boxes.clear()
+            
+            # 更新掩膜信息（如果有）
+            if 'segmentation_results' in results:
+                self.current_masks = results['segmentation_results']
+            else:
+                self.current_masks = []
+            
+            # 更新显示
+            self.update_display()
+            
+            # 更新状态
+            stats = results.get('statistics', {})
+            total_detections = stats.get('total_detections', 0)
+            successful_segmentations = stats.get('successful_segmentations', 0)
+            self.status_label.setText(f"YOLO分析完成: 检测{total_detections}个目标，分割{successful_segmentations}个")
+            
+            logger.info(f"图像已更新YOLO分析结果")
+            
+        except Exception as e:
+            logger.error(f"更新图像显示失败: {e}")
+            self.status_label.setText(f"更新显示失败: {e}")

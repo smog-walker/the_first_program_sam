@@ -1,41 +1,29 @@
-"""
-后台工作线程模块
-处理SAM模型分割操作，避免UI线程阻塞
-"""
-
 import logging
 from PySide6.QtCore import QThread, Signal, QMutex, QMutexLocker
 import traceback
+from app.core.sam_model import SAMProcessor as SAMProcessor
 
 logger = logging.getLogger(__name__)
 
 
 class SegmentationWorker(QThread):
-    """分割工作线程"""
-    
-    # 信号定义
-    started = Signal()  # 开始处理
-    progress = Signal(int, str)  # 进度更新 (百分比, 消息)
-    finished = Signal(dict)  # 处理完成 (结果)
-    error = Signal(str)  # 错误发生 (错误消息)
-    
-    def __init__(self, sam_processor, image_data, parameters):
-        """
-        初始化工作线程
-        
-        Args:
-            sam_processor: SAM处理器实例
-            image_data: 图像数据
-            parameters: 分割参数
-        """
+    started = Signal()
+    progress = Signal(int, str)
+    finished = Signal(dict)
+    error = Signal(str)
+
+    def __init__(self, sam_processor, image_data=None, parameters=None):
         super().__init__()
         self.sam_processor = sam_processor
         self.image_data = image_data
-        self.parameters = parameters
+        self.parameters = parameters or {}
         self.mutex = QMutex()
         self._is_cancelled = False
-        
         logger.info("分割工作线程初始化完成")
+
+    @property
+    def is_cancelled(self) -> bool:
+        return self._is_cancelled
     
     def run(self):
         """线程执行函数"""
@@ -93,37 +81,79 @@ class SegmentationWorker(QThread):
             self.error.emit(error_msg)
     
     def cancel(self):
-        """取消操作"""
         with QMutexLocker(self.mutex):
             self._is_cancelled = True
         logger.info("分割操作已取消")
 
+    def perform_segmentation(self, image, input_points=None, input_labels=None):
+        try:
+            self.progress.emit(10, "准备分割")
+            if self._is_cancelled:
+                self.progress.emit(0, "操作已取消")
+                return
+            if hasattr(self.sam_processor, "segment_image"):
+                self.progress.emit(40, "执行分割")
+                result = self.sam_processor.segment_image(
+                    image=image,
+                    input_points=input_points or [],
+                    input_labels=input_labels or []
+                )
+            else:
+                self.progress.emit(40, "执行分割")
+                result = self.sam_processor.segment(
+                    image,
+                    points=input_points or [],
+                    boxes=[],
+                    multimask_output=True
+                )
+            self.progress.emit(90, "处理结果")
+            self.finished.emit(result if isinstance(result, dict) else {"result": result})
+            self.progress.emit(100, "分割完成")
+        except Exception as e:
+            self.error.emit(f"分割失败: {e}")
+
+    def perform_batch_segmentation(self, images, points_list=None, labels_list=None):
+        results = []
+        points_list = points_list or [[] for _ in images]
+        labels_list = labels_list or [[] for _ in images]
+        for idx, img in enumerate(images):
+            if self._is_cancelled:
+                break
+            self.progress.emit(int(100 * (idx / max(1, len(images)))), f"处理第{idx+1}张")
+            try:
+                if hasattr(self.sam_processor, "segment_image"):
+                    res = self.sam_processor.segment_image(
+                        image=img,
+                        input_points=points_list[idx],
+                        input_labels=labels_list[idx]
+                    )
+                else:
+                    res = self.sam_processor.segment(
+                        img,
+                        points=points_list[idx],
+                        boxes=[],
+                        multimask_output=True
+                    )
+                results.append(res)
+            except Exception as e:
+                self.error.emit(f"批量分割失败: {e}")
+        self.progress.emit(100, "批量分割完成")
+        return results
+
 
 class ModelLoadingWorker(QThread):
-    """模型加载工作线程"""
-    
-    # 信号定义
-    started = Signal()  # 开始加载
-    progress = Signal(int, str)  # 进度更新
-    finished = Signal(object)  # 加载完成 (SAM处理器实例)
-    error = Signal(str)  # 错误发生
-    
-    def __init__(self, model_type=None, model_path=None, device=None):
-        """
-        初始化模型加载线程
-        
-        Args:
-            model_type: 模型类型 ('vit_h', 'vit_l', 'vit_b')
-            model_path: 模型路径
-            device: 设备类型
-        """
+    started = Signal()
+    progress = Signal(int, str)
+    finished = Signal(object)
+    error = Signal(str)
+
+    def __init__(self, model_path=None, model_type=None, device=None):
         super().__init__()
         self.model_type = model_type
         self.model_path = model_path
         self.device = device
         self.mutex = QMutex()
         self._is_cancelled = False
-        
         logger.info(f"模型加载工作线程初始化完成，模型类型: {model_type}")
     
     def run(self):
@@ -141,12 +171,7 @@ class ModelLoadingWorker(QThread):
                 self.progress.emit(0, "操作已取消")
                 return
             
-            # 导入SAM处理器
-            from app.core.sam_model import SAMProcessor
-            
             self.progress.emit(30, "正在创建SAM处理器实例...")
-            
-            # 创建SAM处理器
             sam_processor = SAMProcessor(
                 model_type=self.model_type,
                 model_path=self.model_path,

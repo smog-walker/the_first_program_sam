@@ -22,8 +22,17 @@ class DataManager:
         """
         # 设置路径
         self.base_dir = Path(__file__).parent.parent.parent
-        self.db_path = db_path or self.base_dir / "data" / "project.db"
-        self.config_path = config_path or self.base_dir / "data" / "config" / "settings.json"
+        
+        # 将路径转换为Path对象
+        if db_path:
+            self.db_path = Path(db_path)
+        else:
+            self.db_path = self.base_dir / "data" / "project.db"
+            
+        if config_path:
+            self.config_path = Path(config_path)
+        else:
+            self.config_path = self.base_dir / "data" / "config" / "settings.json"
         
         # 确保目录存在
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -344,3 +353,41 @@ class DataManager:
             
         except Exception as e:
             logger.warning(f"记录使用统计失败: {str(e)}")
+
+    def save_yolo_results(self, results: Dict[str, Any], image_path: str):
+        """保存YOLO分析结果为JSON并记录使用统计"""
+        try:
+            output_dir = self.base_dir / "data" / "results"
+            output_dir.mkdir(parents=True, exist_ok=True)
+            detection = results.get("detection_results", {})
+            stats = results.get("statistics", {})
+            export = {
+                "image_path": image_path,
+                "boxes": detection.get("boxes", []),
+                "confidences": detection.get("confidences", []),
+                "class_ids": detection.get("class_ids", []),
+                "mineral_names": detection.get("mineral_names", []),
+                "statistics": stats,
+                "processing_time": results.get("processing_time", 0),
+                "export_time": datetime.now().isoformat()
+            }
+            fname = Path(image_path).stem + ".yolo.json"
+            with open(output_dir / fname, "w", encoding="utf-8") as f:
+                json.dump(export, f, ensure_ascii=False, indent=2)
+            self.record_usage("yolo_analysis", image_count=1, processing_time=results.get("processing_time", 0))
+            logger.info(f"YOLO分析结果已保存: {output_dir / fname}")
+        except Exception as e:
+            logger.error(f"保存YOLO分析结果失败: {str(e)}")
+            raise
+
+    def delete_mask(self, mask_id: int):
+        try:
+            conn = sqlite3.connect(self.db_path)
+            cursor = conn.cursor()
+            cursor.execute('DELETE FROM segmentation_results WHERE mask_id = ?', (mask_id,))
+            conn.commit()
+            conn.close()
+            logger.info(f"已删除掩膜记录: mask_id={mask_id}")
+        except Exception as e:
+            logger.error(f"删除掩膜失败: {str(e)}")
+            raise
